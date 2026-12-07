@@ -129,3 +129,16 @@ curl -X PATCH http://127.0.0.1:8000/api/users/1/ \
   -H "Content-Type: application/json" \
   -d '{"city": "Москва"}'
 ```
+
+## Переменные окружения и секреты
+
+В репозиторий не попадают:
+
+- `.env` и `.env.*` — переменные окружения;
+- `*.pem`, `*.key`, `*.crt`, `*.p12`, `*.pfx`, `secrets.*`, `credentials.*` — ключи и сертификаты;
+- `local_settings.py`, `*_local.py` — локальные настройки Django;
+- `db.sqlite3`, `media/`, `staticfiles/` — база, загруженные и собранные файлы.
+
+Рекомендуется хранить `SECRET_KEY` и параметры подключения к базе в `.env`
+и читать их через `os.environ`. В учебной конфигурации `SECRET_KEY` задан
+прямо в `config/settings.py` и не предназначен для production.
