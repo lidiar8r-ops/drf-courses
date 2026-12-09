@@ -48,10 +48,19 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # сторонние приложения
     "rest_framework",
+    "django_filters",
     # локальные приложения
     "users",
     "materials",
 ]
+
+# Django REST Framework
+REST_FRAMEWORK = {
+    "DEFAULT_FILTER_BACKENDS": (
+        "django_filters.rest_framework.DjangoFilterBackend",
+        "rest_framework.filters.OrderingFilter",
+    ),
+}
 
 AUTH_USER_MODEL = "users.User"
 
