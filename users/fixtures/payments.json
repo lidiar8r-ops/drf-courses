@@ -1,0 +1,50 @@
+[
+  {
+    "model": "users.payment",
+    "pk": 1,
+    "fields": {
+      "user": 1,
+      "payment_date": "2026-11-01",
+      "course": 3,
+      "lesson": null,
+      "amount": "15000.00",
+      "payment_method": "transfer"
+    }
+  },
+  {
+    "model": "users.payment",
+    "pk": 2,
+    "fields": {
+      "user": 1,
+      "payment_date": "2026-11-03",
+      "course": null,
+      "lesson": 2,
+      "amount": "3000.00",
+      "payment_method": "cash"
+    }
+  },
+  {
+    "model": "users.payment",
+    "pk": 3,
+    "fields": {
+      "user": 1,
+      "payment_date": "2026-11-10",
+      "course": null,
+      "lesson": 3,
+      "amount": "3000.00",
+      "payment_method": "transfer"
+    }
+  },
+  {
+    "model": "users.payment",
+    "pk": 4,
+    "fields": {
+      "user": 1,
+      "payment_date": "2026-11-15",
+      "course": 4,
+      "lesson": null,
+      "amount": "20000.00",
+      "payment_method": "cash"
+    }
+  }
+]
