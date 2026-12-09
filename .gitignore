@@ -1,23 +1,47 @@
-# Виртуальное окружение
-.venv/
-venv/
-
 # Python
 __pycache__/
 *.py[cod]
-*.sqlite3
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
 
-# Загруженные файлы
+# Виртуальные окружения
+.venv/
+venv/
+activate/
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+
+# Django
+*.log
+db.sqlite3
+staticfiles/
 media/
 
-# Настройки окружения
+# Переменные окружения
 .env
+.env.*
+!.env.example
 
-# IDE и ОС
+# Секреты и ключи
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets.*
+credentials.*
+
+# Локальные настройки Django
+local_settings.py
+*_local.py
+
+# IDE
 .idea/
 .vscode/
-.DS_Store
-Thumbs.db
 
-# Логи
-*.log
+# ОС
+Thumbs.db
+.DS_Store
