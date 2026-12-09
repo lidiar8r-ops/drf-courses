@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib.auth.models import (
     AbstractBaseUser,
     BaseUserManager,
@@ -67,3 +68,65 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+
+class Payment(models.Model):
+    """Платёж пользователя за курс целиком или за отдельный урок."""
+
+    class PaymentMethod(models.TextChoices):
+        CASH = "cash", "Наличные"
+        TRANSFER = "transfer", "Перевод"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="payments",
+        verbose_name="Пользователь",
+    )
+    payment_date = models.DateField(verbose_name="Дата платежа")
+    course = models.ForeignKey(
+        "materials.Course",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="payments",
+        verbose_name="Курс",
+    )
+    lesson = models.ForeignKey(
+        "materials.Lesson",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="payments",
+        verbose_name="Урок",
+    )
+    amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name="Сумма",
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        verbose_name="Способ оплаты",
+    )
+
+    class Meta:
+        verbose_name = "Платёж"
+        verbose_name_plural = "Платежи"
+        ordering = ("-payment_date", "-id")
+        constraints = (
+            # Платёж относится ровно к одному объекту: курс или урок,
+            # но не к обоим и не к пустому платежу.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(course__isnull=False, lesson__isnull=True)
+                    | models.Q(course__isnull=True, lesson__isnull=False)
+                ),
+                name="payment_exactly_one_target",
+            ),
+        )
+
+    def __str__(self):
+        target = self.course or self.lesson
+        return f"{self.user} — {target} — {self.amount}"

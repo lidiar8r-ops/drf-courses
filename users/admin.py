@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.translation import gettext_lazy as _
 
-from .models import User
+from .models import Payment, User
 
 
 @admin.register(User)
@@ -46,3 +46,19 @@ class UserAdmin(BaseUserAdmin):
             },
         ),
     )
+
+
+@admin.register(Payment)
+class PaymentAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "user",
+        "payment_date",
+        "course",
+        "lesson",
+        "amount",
+        "payment_method",
+    )
+    list_filter = ("payment_method", "payment_date")
+    search_fields = ("user__email",)
+    date_hierarchy = "payment_date"
