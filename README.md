@@ -69,7 +69,7 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 | title | CharField |
 | preview | ImageField |
 | description | TextField |
-| owner | ForeignKey(User) | владелец; назначается автоматически при создании |
+| owner | ForeignKey(User), назначается автоматически при создании |
 
 ### Lesson (`materials`)
 
