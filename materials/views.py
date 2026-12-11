@@ -1,7 +1,12 @@
+from django.db.models import Exists, OuterRef
+from django.shortcuts import get_object_or_404
 from rest_framework import generics, viewsets
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from .models import Course, Lesson
+from .models import Course, Lesson, Subscription
+from .paginators import CoursePagination, LessonPagination
 from .permissions import MODERATOR_GROUP, IsModerator, IsOwner
 from .serializers import CourseSerializer, LessonSerializer
 
@@ -11,10 +16,20 @@ class CourseViewSet(viewsets.ModelViewSet):
     и не удаляет их; остальные пользователи работают только со своими."""
 
     serializer_class = CourseSerializer
+    pagination_class = CoursePagination
 
     def get_queryset(self):
         queryset = Course.objects.select_related("owner").prefetch_related(
             "lessons"
+        )
+        # Признак подписки текущего пользователя — одним EXISTS-запросом
+        # для всего списка, без запроса на каждый курс.
+        queryset = queryset.annotate(
+            is_subscribed=Exists(
+                Subscription.objects.filter(
+                    course=OuterRef("pk"), user=self.request.user
+                )
+            )
         )
         if self.request.user.groups.filter(name=MODERATOR_GROUP).exists():
             return queryset
@@ -40,6 +55,7 @@ class LessonListCreateAPIView(generics.ListCreateAPIView):
     """Список уроков и создание нового урока."""
 
     serializer_class = LessonSerializer
+    pagination_class = LessonPagination
 
     def get_queryset(self):
         queryset = Lesson.objects.select_related("course", "owner")
@@ -75,3 +91,23 @@ class LessonRetrieveUpdateDestroyAPIView(
             # Удалять может только владелец-немодератор
             return [(IsAuthenticated & IsOwner & ~IsModerator)()]
         return [(IsAuthenticated & (IsModerator | IsOwner))()]
+
+
+class SubscriptionView(APIView):
+    """Поставить или снять подписку на обновления курса (toggle).
+
+    POST /api/courses/{course_id}/subscribe/:
+    если подписка есть — удаляет её, если нет — создаёт.
+    """
+
+    def post(self, request, course_id):
+        course = get_object_or_404(Course, pk=course_id)
+        subscription, created = Subscription.objects.get_or_create(
+            user=request.user, course=course
+        )
+        if created:
+            message = "подписка добавлена"
+        else:
+            subscription.delete()
+            message = "подписка удалена"
+        return Response({"message": message, "is_subscribed": created})
