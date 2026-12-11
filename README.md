@@ -3,12 +3,15 @@
 Учебный REST API для онлайн-курсов на Django + Django REST Framework:
 кастомный пользователь с авторизацией по email, курсы и уроки с полным CRUD,
 платежи с фильтрацией и сортировкой, JWT-авторизация и разграничение прав
-доступа (модераторы и владельцы объектов).
+доступа (модераторы и владельцы объектов). Ссылки на видео проходят
+валидацию, на курсы можно подписаться, списки отдаются постранично,
+API покрыт тестами.
 
 **Автор:** Рыбина Лидия  
 **Дата:** 11.12.2026
 
-> **Ветка:** `feature/lms_permissions` — JWT-авторизация и права доступа.
+> **Ветка:** `feature/lms_validators` — валидация ссылок, подписки,
+> пагинация и тесты.
 
 ## Стек
 
@@ -19,15 +22,18 @@
 - django-filter 26.2 (фильтрация и сортировка)
 - SQLite (база по умолчанию)
 - Pillow (загрузка картинок)
+- coverage 7.18 (отчёт покрытия тестами, dev)
 
 ## Структура проекта
 
 ```
 config/      — настройки проекта и корневые маршруты
 users/       — кастомная модель User (вход по email), платежи, профиль
-materials/   — модели Course и Lesson, права доступа, контроллеры
+materials/   — модели Course, Lesson и Subscription, права доступа,
+               валидаторы ссылок, пагинаторы, контроллеры
 manage.py
 requirements.txt
+coverage-report.txt
 ```
 
 ## Запуск
@@ -96,6 +102,35 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 Ограничение `payment_exactly_one_target` на уровне БД гарантирует,
 что у платежа заполнен ровно один из полей `course` / `lesson`.
 
+### Subscription (`materials`)
+
+Подписка пользователя на обновления курса.
+
+| Поле | Тип | Особенности |
+|---|---|---|
+| user | ForeignKey(User) | подписчик, `related_name="subscriptions"` |
+| course | ForeignKey(Course) | курс, `related_name="subscriptions"` |
+
+Пара «пользователь — курс» уникальна: ограничение
+`unique_user_course_subscription` не даёт завести дубликат подписки.
+
+## Валидация данных
+
+Поле `video_link` принимает только ссылки на YouTube. Валидатор
+`validate_youtube_link` лежит в `materials/validators.py` и подключён
+к полю сериализатора урока через `extra_kwargs`. Разрешены домен
+`youtube.com` (включая поддомены `www.` и `m.`) и короткие ссылки
+`youtu.be`; пустое значение допустимо — ссылка необязательна.
+
+На ссылки на сторонние платформы (`stepik.org`, личные сайты и т.п.)
+API отвечает `400`:
+
+```json
+{
+  "video_link": ["Ссылка на видео должна вести на YouTube (youtube.com или youtu.be)."]
+}
+```
+
 ## Авторизация и права доступа
 
 Все эндпоинты закрыты JWT-аутентификацией (`djangorestframework-simplejwt`):
@@ -160,14 +195,17 @@ python manage.py loaddata groups
 | GET | `/api/courses/{id}/` | один курс |
 | PUT / PATCH | `/api/courses/{id}/` | изменение курса |
 | DELETE | `/api/courses/{id}/` | удаление курса |
+| POST | `/api/courses/{id}/subscribe/` | подписка / отписка (toggle) |
 
-Один `CourseSerializer` отдаёт сразу два поля:
+Один `CourseSerializer` отдаёт сразу три поля:
 
 - `lessons_count` — количество уроков, реализовано через `SerializerMethodField()`;
-- `lessons` — вложенный список уроков через `LessonSerializer(many=True, read_only=True)`.
+- `lessons` — вложенный список уроков через `LessonSerializer(many=True, read_only=True)`;
+- `is_subscribed` — подписан ли текущий пользователь на обновления курса.
 
-Уроки подгружаются через `prefetch_related`, поэтому счётчик и список
-не порождают отдельный запрос на каждый курс.
+Уроки подгружаются через `prefetch_related`, а признак подписки — одним
+`EXISTS`-запросом на весь список, поэтому ни счётчик, ни флаг
+не порождают запрос на каждый курс.
 
 Пример ответа `GET /api/courses/3/`:
 
@@ -195,9 +233,29 @@ python manage.py loaddata groups
       "preview": null,
       "video_link": "https://www.youtube.com/watch?v=example2"
     }
-  ]
+  ],
+  "is_subscribed": false
 }
 ```
+
+### Подписка на курс
+
+`POST /api/courses/{id}/subscribe/` работает как переключатель: если подписка
+есть — удаляет её, если нет — создаёт. Контроллер — `APIView`
+(`SubscriptionView`), доступен только авторизованным.
+Ответ содержит сообщение и текущее состояние:
+
+```json
+{"message": "подписка добавлена", "is_subscribed": true}
+```
+
+Повторный запрос вернёт:
+
+```json
+{"message": "подписка удалена", "is_subscribed": false}
+```
+
+Если курса с таким id нет — `404`.
 
 ### Уроки — Generic-классы
 
@@ -254,6 +312,31 @@ python manage.py loaddata groups
 При регистрации проверяются уникальность email (в том числе без учёта
 регистра) и надёжность пароля стандартными валидаторами Django.
 
+## Пагинация
+
+Списки курсов и уроков отдаются постранично. Пагинаторы лежат
+в `materials/paginators.py` и подключены через `pagination_class`:
+
+| Список | Класс | `page_size` | `page_size_query_param` | `max_page_size` |
+|---|---|---|---|---|
+| курсы | `CoursePagination` | 5 | `page_size` | 50 |
+| уроки | `LessonPagination` | 10 | `page_size` | 50 |
+
+Номер страницы — параметр `page`, размер страницы клиент может задать
+через `page_size` (не больше `max_page_size`). Ответ в формате
+`PageNumberPagination`:
+
+```json
+{
+  "count": 12,
+  "next": "http://127.0.0.1:8000/api/courses/?page=2",
+  "previous": null,
+  "results": ["..."]
+}
+```
+
+Примеры: `?page=2`, `?page_size=20`.
+
 ## Примеры запросов
 
 Регистрация:
@@ -285,6 +368,26 @@ curl -X POST http://127.0.0.1:8000/api/lessons/ \
   -d '{"course": 1, "title": "Введение", "description": "Знакомство с Python", "video_link": "https://www.youtube.com/watch?v=example"}'
 ```
 
+Ссылка не на YouTube — ответ `400`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/lessons/ \
+  -H "Content-Type: application/json" \
+  -d '{"course": 1, "title": "Введение", "video_link": "https://stepik.org/lesson/123"}'
+```
+
+Подписка на курс (повторный запрос снимает подписку):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/courses/3/subscribe/
+```
+
+Пагинация курсов:
+
+```bash
+curl "http://127.0.0.1:8000/api/courses/?page=2&page_size=3"
+```
+
 Редактирование профиля:
 
 ```bash
@@ -313,6 +416,34 @@ curl "http://127.0.0.1:8000/api/payments/?course=3"
 
 Если в теле платежа заполнить сразу `course` и `lesson` (или не заполнить
 ни одного), API вернёт `400` с пояснением.
+
+## Тесты
+
+```bash
+python manage.py test materials users
+```
+
+56 тестов в `materials/tests.py` и `users/tests.py`. Данные готовятся
+в `setUp`, пользователи аутентифицируются через
+`APIClient.force_authenticate()`. Проверяются:
+
+- валидатор ссылок: YouTube проходит, сторонние ресурсы — `400`;
+- CRUD уроков и курсов для владельца, чужого пользователя и модератора;
+- подписка на курс: добавление, удаление, `404`, признак `is_subscribed`;
+- пагинация курсов и уроков, параметр `page_size`;
+- регистрация, JWT-токены, профили и платежи (дополнительное задание).
+
+Отчёт покрытия:
+
+```bash
+coverage run --source=materials,users,config manage.py test materials users
+coverage report -m
+```
+
+Результат — **96%** (736 инструкций, 31 не покрыта); полный отчёт сохранён
+в `coverage-report.txt`. Не покрыты только `asgi.py`/`wsgi.py` (в тестах
+не запускаются), часть `users/models.py` (менеджер суперпользователя)
+и ветки `__str__`.
 
 ## Фикстуры
 
