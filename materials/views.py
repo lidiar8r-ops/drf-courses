@@ -7,7 +7,7 @@ from .serializers import CourseSerializer, LessonSerializer
 class CourseViewSet(viewsets.ModelViewSet):
     """Полный CRUD для курсов: list, create, retrieve, update, destroy."""
 
-    queryset = Course.objects.all()
+    queryset = Course.objects.prefetch_related("lessons").all()
     serializer_class = CourseSerializer
 
 
