@@ -1,4 +1,6 @@
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
+from rest_framework.validators import UniqueValidator
 
 from .models import Payment, User
 
@@ -53,7 +55,8 @@ class PaymentHistorySerializer(serializers.ModelSerializer):
 
 
 class UserSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, required=False)
+    """Полный профиль: только для просмотра своего профиля."""
+
     payments = PaymentHistorySerializer(many=True, read_only=True)
 
     class Meta:
@@ -66,9 +69,100 @@ class UserSerializer(serializers.ModelSerializer):
             "phone",
             "city",
             "avatar",
-            "password",
             "payments",
         )
+        read_only_fields = fields
+
+
+class UserPublicSerializer(serializers.ModelSerializer):
+    """Общая информация о пользователе для чужих профилей.
+
+    Без фамилии, пароля и истории платежей.
+    """
+
+    class Meta:
+        model = User
+        fields = (
+            "id",
+            "email",
+            "first_name",
+            "phone",
+            "city",
+            "avatar",
+        )
+
+
+class UserCreateSerializer(serializers.ModelSerializer):
+    """Регистрация пользователя: POST /api/users/."""
+
+    email = serializers.EmailField(
+        validators=[
+            UniqueValidator(
+                queryset=User.objects.all(),
+                message="Пользователь с таким email уже зарегистрирован.",
+            )
+        ]
+    )
+    password = serializers.CharField(
+        write_only=True,
+        style={"input_type": "password"},
+    )
+
+    class Meta:
+        model = User
+        fields = (
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "phone",
+            "city",
+            "avatar",
+            "password",
+        )
+
+    def validate_email(self, value):
+        email = User.objects.normalize_email(value)
+        if User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError(
+                "Пользователь с таким email уже зарегистрирован."
+            )
+        return email
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
+
+    def create(self, validated_data):
+        return User.objects.create_user(**validated_data)
+
+
+class UserUpdateSerializer(serializers.ModelSerializer):
+    """Редактирование своего профиля; пароль меняется только по желанию."""
+
+    password = serializers.CharField(
+        write_only=True,
+        required=False,
+        style={"input_type": "password"},
+    )
+
+    class Meta:
+        model = User
+        fields = (
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "phone",
+            "city",
+            "avatar",
+            "password",
+        )
+        read_only_fields = ("id",)
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
 
     def update(self, instance, validated_data):
         password = validated_data.pop("password", None)

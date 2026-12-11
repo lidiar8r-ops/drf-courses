@@ -2,18 +2,20 @@
 
 Учебный REST API для онлайн-курсов на Django + Django REST Framework:
 кастомный пользователь с авторизацией по email, курсы и уроки с полным CRUD,
-платежи с фильтрацией и сортировкой.
+платежи с фильтрацией и сортировкой, JWT-авторизация и разграничение прав
+доступа (модераторы и владельцы объектов).
 
 **Автор:** Рыбина Лидия  
-**Дата:** 09.12.2026
+**Дата:** 11.12.2026
 
-> **Ветка:** `feature/lms_payments` — платежи и вывод уроков в курсе.
+> **Ветка:** `feature/lms_permissions` — JWT-авторизация и права доступа.
 
 ## Стек
 
 - Python 3.13 (требуется 3.12+: на Django 6.1 более старые версии не запустятся)
 - Django 6.1
 - Django REST Framework 3.18
+- djangorestframework-simplejwt 5.5 (JWT-аутентификация)
 - django-filter 26.2 (фильтрация и сортировка)
 - SQLite (база по умолчанию)
 - Pillow (загрузка картинок)
@@ -22,8 +24,8 @@
 
 ```
 config/      — настройки проекта и корневые маршруты
-users/       — кастомная модель User (вход по email)
-materials/   — модели Course и Lesson, их сериализаторы и контроллеры
+users/       — кастомная модель User (вход по email), платежи, профиль
+materials/   — модели Course и Lesson, права доступа, контроллеры
 manage.py
 requirements.txt
 ```
@@ -67,12 +69,14 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 | title | CharField |
 | preview | ImageField |
 | description | TextField |
+| owner | ForeignKey(User), назначается автоматически при создании |
 
 ### Lesson (`materials`)
 
 | Поле | Тип | Особенности |
 |---|---|---|
 | course | ForeignKey(Course) | связь «много уроков — один курс», `related_name="lessons"` |
+| owner | ForeignKey(User) | владелец; назначается автоматически при создании |
 | title | CharField | название |
 | description | TextField | описание |
 | preview | ImageField | превью |
@@ -91,6 +95,59 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 
 Ограничение `payment_exactly_one_target` на уровне БД гарантирует,
 что у платежа заполнен ровно один из полей `course` / `lesson`.
+
+## Авторизация и права доступа
+
+Все эндпоинты закрыты JWT-аутентификацией (`djangorestframework-simplejwt`):
+`DEFAULT_AUTHENTICATION_CLASSES` и `DEFAULT_PERMISSION_CLASSES`
+(`IsAuthenticated`) заданы на уровне проекта. Без токена доступны только
+регистрация и работа с токенами:
+
+| Метод | URL | Действие | Доступ |
+|---|---|---|---|
+| POST | `/api/users/` | регистрация | без авторизации |
+| POST | `/api/token/` | пара access/refresh | без авторизации |
+| POST | `/api/token/refresh/` | обновление access | без авторизации |
+
+Получение токенов:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/token/ \
+  -H "Content-Type: application/json" \
+  -d '{"email": "student@example.com", "password": "your-password"}'
+```
+
+В ответе приходят `access` и `refresh`. Дальше запросы идут с заголовком
+`Authorization: Bearer <access>`; access живёт 60 минут, refresh — сутки.
+
+### Группа модераторов
+
+Группа `moderators` создаётся фикстурой:
+
+```bash
+python manage.py loaddata groups
+```
+
+Назначение пользователей в группу — через админ-панель
+(`/admin/` → Пользователи → Группы).
+
+### Права на курсы и уроки
+
+| Действие | Обычный пользователь | Модератор |
+|---|---|---|
+| список | только свои объекты | все объекты |
+| просмотр | только свои | любые |
+| создание | да | **нет** |
+| изменение | только свои | любые |
+| удаление | только свои | **нет** |
+
+Правила реализованы в `materials/permissions.py`: `IsModerator` проверяет
+членство в группе `moderators` через
+`request.user.groups.filter(name="moderators").exists()`, `IsOwner` —
+совпадение `owner` объекта с текущим пользователем. У курсов права
+разделены по `action` через `get_permissions()`, у уроков — по HTTP-методу.
+Модератор не может создавать и удалять объекты, даже если он их владелец.
+Владелец при создании проставляется автоматически в `perform_create()`.
 
 ## Эндпоинты
 
@@ -177,25 +234,44 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 
 Дополнительно доступна сортировка по сумме: `?ordering=amount`.
 
-### Пользователи (дополнительное задание)
+### Пользователи — `ModelViewSet` + `DefaultRouter`
 
 | Метод | URL | Действие |
 |---|---|---|
-| GET | `/api/users/{id}/` | профиль пользователя вместе с историей платежей |
-| PUT / PATCH | `/api/users/{id}/` | редактирование профиля любого пользователя |
+| POST | `/api/users/` | регистрация (без авторизации) |
+| GET | `/api/users/` | список пользователей |
+| GET | `/api/users/{id}/` | профиль |
+| PUT / PATCH | `/api/users/{id}/` | редактирование своего профиля |
+| DELETE | `/api/users/{id}/` | удаление своего профиля |
 
-Для профиля выбран Generic-класс `RetrieveUpdateAPIView`: операция
-работает с одной сущностью, и Viewset здесь дал бы лишние маршруты.
-Поле `payments` — история платежей пользователя, вложенный список через
-`PaymentHistorySerializer(many=True, read_only=True)`: дата, сумма, способ
-оплаты и названия оплаченного курса или урока.
+Свой профиль отдаётся полным (`UserSerializer`): с фамилией и историей
+платежей через `PaymentHistorySerializer` — дата, сумма, способ оплаты и
+названия оплаченного курса или урока. Чужой профиль — только общая
+информация (`UserPublicSerializer`): без фамилии, пароля и платежей.
+Редактировать и удалять можно только свой профиль (`IsSelf`
+в `users/permissions.py`).
+
+При регистрации проверяются уникальность email (в том числе без учёта
+регистра) и надёжность пароля стандартными валидаторами Django.
 
 ## Примеры запросов
+
+Регистрация:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/users/ \
+  -H "Content-Type: application/json" \
+  -d '{"email": "new@example.com", "password": "StrongPass123!", "first_name": "Иван"}'
+```
+
+Дальше во всех примерах подразумевается заголовок
+`Authorization: Bearer <access>`.
 
 Создание курса с превью (multipart):
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/courses/ \
+  -H "Authorization: Bearer <access>" \
   -F "title=Python с нуля" \
   -F "description=Базовый курс по Python" \
   -F "preview=@preview.png"
@@ -238,12 +314,14 @@ curl "http://127.0.0.1:8000/api/payments/?course=3"
 Если в теле платежа заполнить сразу `course` и `lesson` (или не заполнить
 ни одного), API вернёт `400` с пояснением.
 
-## Фикстура платежей
+## Фикстуры
 
 ```bash
-python manage.py loaddata payments
+python manage.py loaddata groups     # группа moderators
+python manage.py loaddata payments   # демонстрационные платежи
 ```
 
+Файл `users/fixtures/groups.json` содержит группу `moderators`.
 Файл `users/fixtures/payments.json` содержит 4 платежа для демонстрационной
 базы проекта: пользователь `id=1`, курсы `id=3–4`, уроки `id=2–4`.
 Если ваши id курсов и уроков отличаются, поправьте значения в фикстуре

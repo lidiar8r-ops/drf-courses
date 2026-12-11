@@ -1,9 +1,18 @@
+from django.conf import settings
 from django.db import models
 
 
 class Course(models.Model):
     """Курс — учебная программа, состоящая из уроков."""
 
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="owned_courses",
+        null=True,
+        blank=True,
+        verbose_name="Владелец",
+    )
     title = models.CharField(max_length=200, verbose_name="Название")
     preview = models.ImageField(
         upload_to="courses/previews/",
@@ -29,6 +38,14 @@ class Lesson(models.Model):
         on_delete=models.CASCADE,
         related_name="lessons",
         verbose_name="Курс",
+    )
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="owned_lessons",
+        null=True,
+        blank=True,
+        verbose_name="Владелец",
     )
     title = models.CharField(max_length=200, verbose_name="Название")
     description = models.TextField(blank=True, verbose_name="Описание")

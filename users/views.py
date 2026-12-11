@@ -1,9 +1,15 @@
 from django_filters import rest_framework as filters
-from rest_framework import viewsets
-from rest_framework.generics import RetrieveUpdateAPIView
+from rest_framework import permissions, viewsets
 
 from .models import Payment, User
-from .serializers import PaymentSerializer, UserSerializer
+from .permissions import IsSelf
+from .serializers import (
+    PaymentSerializer,
+    UserCreateSerializer,
+    UserPublicSerializer,
+    UserSerializer,
+    UserUpdateSerializer,
+)
 
 
 class PaymentFilter(filters.FilterSet):
@@ -28,12 +34,32 @@ class PaymentViewSet(viewsets.ModelViewSet):
     ordering = ("-payment_date",)
 
 
-class UserRetrieveUpdateAPIView(RetrieveUpdateAPIView):
-    """Просмотр и редактирование профиля любого пользователя.
+class UserViewSet(viewsets.ModelViewSet):
+    """CRUD пользователей; create — регистрация.
 
-    Выбран Generic-класс: задаче нужна работа с одним объектом,
-    поэтому полноценный Viewset дал бы лишние маршруты.
+    Регистрация открыта без авторизации. Свой профиль виден полностью,
+    чужой — только общая информация (без фамилии, пароля и платежей).
+    Редактировать и удалять можно только свой профиль.
     """
 
     queryset = User.objects.prefetch_related("payments").all()
-    serializer_class = UserSerializer
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return UserCreateSerializer
+        if self.action in ("update", "partial_update"):
+            return UserUpdateSerializer
+        if self.action == "retrieve":
+            if self.get_object() == self.request.user:
+                return UserSerializer
+            return UserPublicSerializer
+        return UserPublicSerializer  # list
+
+    def get_permissions(self):
+        if self.action == "create":
+            self.permission_classes = [permissions.AllowAny]
+        elif self.action in ("update", "partial_update", "destroy"):
+            self.permission_classes = [permissions.IsAuthenticated & IsSelf]
+        else:
+            self.permission_classes = [permissions.IsAuthenticated]
+        return super().get_permissions()
