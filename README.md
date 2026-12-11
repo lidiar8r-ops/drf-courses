@@ -8,6 +8,8 @@
 **Автор:** Рыбина Лидия  
 **Дата:** 11.12.2026
 
+> **Ветка:** `feature/lms_permissions` — JWT-авторизация и права доступа.
+
 ## Стек
 
 - Python 3.13 (требуется 3.12+: на Django 6.1 более старые версии не запустятся)
@@ -67,7 +69,7 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 | title | CharField |
 | preview | ImageField |
 | description | TextField |
-| owner | ForeignKey(User) | владелец; назначается автоматически при создании |
+| owner | ForeignKey(User), назначается автоматически при создании |
 
 ### Lesson (`materials`)
 
