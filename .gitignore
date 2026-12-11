@@ -41,6 +41,10 @@ local_settings.py
 # Временные артефакты
 tmp/
 
+# Покрытие тестами
+.coverage
+htmlcov/
+
 # IDE
 .idea/
 .vscode/
