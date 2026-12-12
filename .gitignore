@@ -38,6 +38,9 @@ credentials.*
 local_settings.py
 *_local.py
 
+# Временные артефакты
+tmp/
+
 # IDE
 .idea/
 .vscode/
