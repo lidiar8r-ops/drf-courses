@@ -16,6 +16,19 @@ class PaymentSerializer(serializers.ModelSerializer):
             "lesson",
             "amount",
             "payment_method",
+            "stripe_product_id",
+            "stripe_price_id",
+            "stripe_session_id",
+            "payment_link",
+            "status",
+        )
+        # Данные Stripe заполняются только действиями pay/status
+        read_only_fields = (
+            "stripe_product_id",
+            "stripe_price_id",
+            "stripe_session_id",
+            "payment_link",
+            "status",
         )
 
     def validate(self, attrs):
@@ -26,6 +39,18 @@ class PaymentSerializer(serializers.ModelSerializer):
                 "Платёж должен относиться ровно к одному объекту: курсу или уроку."
             )
         return attrs
+
+
+class PaymentStatusSerializer(serializers.Serializer):
+    """Ответ проверки статуса оплаты по данным Stripe."""
+
+    payment = PaymentSerializer()
+    stripe_status = serializers.CharField(
+        help_text="Статус сессии в Stripe: open, complete, expired."
+    )
+    payment_status = serializers.CharField(
+        help_text="Статус платежа в Stripe: paid, unpaid, no_payment_required."
+    )
 
 
 class PaymentHistorySerializer(serializers.ModelSerializer):
@@ -47,10 +72,10 @@ class PaymentHistorySerializer(serializers.ModelSerializer):
             "lesson_title",
         )
 
-    def get_course_title(self, obj):
+    def get_course_title(self, obj) -> str | None:
         return obj.course.title if obj.course else None
 
-    def get_lesson_title(self, obj):
+    def get_lesson_title(self, obj) -> str | None:
         return obj.lesson.title if obj.lesson else None
 
 
