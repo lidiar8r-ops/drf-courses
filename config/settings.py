@@ -190,3 +190,15 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
+
+
+# Stripe (тестовый режим)
+# https://dashboard.stripe.com/test/apikeys
+STRIPE_SECRET_KEY = env("STRIPE_SECRET_KEY", default="")
+# Куда Stripe вернёт пользователя после оплаты или отказа
+STRIPE_SUCCESS_URL = env(
+    "STRIPE_SUCCESS_URL", default="http://localhost:8000/api/payments/success/"
+)
+STRIPE_CANCEL_URL = env(
+    "STRIPE_CANCEL_URL", default="http://localhost:8000/api/payments/cancel/"
+)
