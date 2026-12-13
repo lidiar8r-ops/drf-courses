@@ -5,12 +5,18 @@ from .views import (
     CourseViewSet,
     LessonListCreateAPIView,
     LessonRetrieveUpdateDestroyAPIView,
+    SubscriptionView,
 )
 
 router = DefaultRouter()
 router.register(r"courses", CourseViewSet, basename="course")
 
 urlpatterns = [
+    path(
+        "courses/<int:course_id>/subscribe/",
+        SubscriptionView.as_view(),
+        name="course-subscribe",
+    ),
     path(
         "lessons/",
         LessonListCreateAPIView.as_view(),

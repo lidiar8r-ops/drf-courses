@@ -4,3 +4,6 @@ djangorestframework-simplejwt==5.5.1
 django-environ==0.14.0
 django-filter==26.2
 pillow==13.0.0
+
+# тесты и отчёт покрытия
+coverage==7.18.0
