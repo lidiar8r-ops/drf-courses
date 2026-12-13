@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     # сторонние приложения
     "rest_framework",
     "django_filters",
+    "drf_spectacular",
     # локальные приложения
     "users",
     "materials",
@@ -70,6 +71,20 @@ REST_FRAMEWORK = {
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.OrderingFilter",
     ),
+    # Схема OpenAPI генерируется drf-spectacular
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# Документация API (drf-spectacular)
+SPECTACULAR_SETTINGS = {
+    "TITLE": "LMS API",
+    "DESCRIPTION": (
+        "API учебной платформы: пользователи, курсы, уроки, подписки, "
+        "платежи и оплата курсов через Stripe."
+    ),
+    "VERSION": "1.0.0",
+    # Сама схема (/api/schema/) не показывается в списке эндпоинтов
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 # JWT: время жизни токенов
