@@ -1,18 +1,25 @@
 """Тесты пользователей, JWT-авторизации, профилей и платежей."""
 
+import os
+from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from materials.models import Course, Lesson
 
 from .models import Payment, User
+from .tasks import block_inactive_users
 
 
 # Быстрый хешер только для тестов: ускоряет создание пользователей.
+# CELERY_TASK_ALWAYS_EAGER — задачи выполняются синхронно, без Redis.
 @override_settings(
-    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    CELERY_TASK_ALWAYS_EAGER=True,
 )
 class UsersBaseTestCase(TestCase):
     def setUp(self):
@@ -532,3 +539,73 @@ class PaymentReturnPagesTests(TestCase):
         response = APIClient().get("/api/payments/cancel/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("отменена", response.content.decode())
+
+
+class BlockInactiveUsersTaskTests(TestCase):
+    """Периодическая задача блокировки пользователей без входа > 30 дней."""
+
+    def make_user(self, email, last_login=None):
+        user = User.objects.create_user(
+            email=email, password="StrongPass123!"
+        )
+        if last_login is not None:
+            User.objects.filter(pk=user.pk).update(last_login=last_login)
+            user.refresh_from_db()
+        return user
+
+    def test_blocks_only_users_inactive_over_month(self):
+        month_ago = timezone.now() - timedelta(days=31)
+        old = self.make_user("old@example.com", last_login=month_ago)
+        recent = self.make_user(
+            "recent@example.com", last_login=timezone.now() - timedelta(days=1)
+        )
+        never_logged_in = self.make_user("new@example.com")
+
+        blocked = block_inactive_users()
+
+        self.assertEqual(blocked, 1)
+        old.refresh_from_db()
+        recent.refresh_from_db()
+        never_logged_in.refresh_from_db()
+        self.assertFalse(old.is_active)
+        self.assertTrue(recent.is_active)
+        # Ни разу не входившие не блокируются: last_login = NULL
+        self.assertTrue(never_logged_in.is_active)
+
+    def test_second_run_skips_already_blocked(self):
+        self.make_user(
+            "old@example.com",
+            last_login=timezone.now() - timedelta(days=40),
+        )
+        self.assertEqual(block_inactive_users(), 1)
+        # Повторный запуск: пользователь уже заблокирован
+        self.assertEqual(block_inactive_users(), 0)
+
+    def test_threshold_is_configurable(self):
+        self.make_user(
+            "week@example.com",
+            last_login=timezone.now() - timedelta(days=8),
+        )
+        self.assertEqual(block_inactive_users(days=7), 1)
+
+
+class CeleryConfigTests(TestCase):
+    """Настройки Celery: таймзона и расписание beat."""
+
+    def test_celery_timezone_matches_django(self):
+        self.assertEqual(settings.CELERY_TIMEZONE, settings.TIME_ZONE)
+
+    def test_block_task_is_scheduled(self):
+        schedule = settings.CELERY_BEAT_SCHEDULE
+        self.assertIn("block-inactive-users", schedule)
+        self.assertEqual(
+            schedule["block-inactive-users"]["task"],
+            "users.tasks.block_inactive_users",
+        )
+
+    def test_broker_url_comes_from_env(self):
+        # Redis-адрес не зашит в код: значение подставляется из .env
+        expected = os.environ.get(
+            "CELERY_BROKER_URL", "redis://localhost:6379/0"
+        )
+        self.assertEqual(settings.CELERY_BROKER_URL, expected)
