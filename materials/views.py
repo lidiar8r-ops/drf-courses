@@ -1,5 +1,6 @@
 from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -8,7 +9,11 @@ from rest_framework.views import APIView
 from .models import Course, Lesson, Subscription
 from .paginators import CoursePagination, LessonPagination
 from .permissions import MODERATOR_GROUP, IsModerator, IsOwner
-from .serializers import CourseSerializer, LessonSerializer
+from .serializers import (
+    CourseSerializer,
+    LessonSerializer,
+    SubscriptionResponseSerializer,
+)
 
 
 class CourseViewSet(viewsets.ModelViewSet):
@@ -19,6 +24,9 @@ class CourseViewSet(viewsets.ModelViewSet):
     pagination_class = CoursePagination
 
     def get_queryset(self):
+        # При генерации схемы (drf-spectacular) request.user анонимный
+        if getattr(self, "swagger_fake_view", False):
+            return Course.objects.none()
         queryset = Course.objects.select_related("owner").prefetch_related(
             "lessons"
         )
@@ -58,6 +66,9 @@ class LessonListCreateAPIView(generics.ListCreateAPIView):
     pagination_class = LessonPagination
 
     def get_queryset(self):
+        # При генерации схемы (drf-spectacular) request.user анонимный
+        if getattr(self, "swagger_fake_view", False):
+            return Lesson.objects.none()
         queryset = Lesson.objects.select_related("course", "owner")
         if self.request.user.groups.filter(name=MODERATOR_GROUP).exists():
             return queryset
@@ -81,6 +92,9 @@ class LessonRetrieveUpdateDestroyAPIView(
     serializer_class = LessonSerializer
 
     def get_queryset(self):
+        # При генерации схемы (drf-spectacular) request.user анонимный
+        if getattr(self, "swagger_fake_view", False):
+            return Lesson.objects.none()
         queryset = Lesson.objects.select_related("course", "owner")
         if self.request.user.groups.filter(name=MODERATOR_GROUP).exists():
             return queryset
@@ -100,6 +114,19 @@ class SubscriptionView(APIView):
     если подписка есть — удаляет её, если нет — создаёт.
     """
 
+    @extend_schema(
+        summary="Переключить подписку на курс",
+        description=(
+            "Если подписка текущего пользователя на курс уже есть — удаляет "
+            "её, иначе создаёт. Возвращает итоговое состояние подписки."
+        ),
+        request=None,
+        responses={
+            200: SubscriptionResponseSerializer,
+            401: OpenApiResponse(description="Не авторизован."),
+            404: OpenApiResponse(description="Курс не найден."),
+        },
+    )
     def post(self, request, course_id):
         course = get_object_or_404(Course, pk=course_id)
         subscription, created = Subscription.objects.get_or_create(

@@ -24,6 +24,15 @@ class LessonSerializer(serializers.ModelSerializer):
         }
 
 
+class SubscriptionResponseSerializer(serializers.Serializer):
+    """Ответ переключения подписки на курс."""
+
+    message = serializers.CharField(help_text="подписка добавлена/удалена")
+    is_subscribed = serializers.BooleanField(
+        help_text="True — подписка теперь есть, False — снята."
+    )
+
+
 class CourseSerializer(serializers.ModelSerializer):
     """Курс вместе с уроками и их количеством."""
 
@@ -45,12 +54,12 @@ class CourseSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("owner",)
 
-    def get_lessons_count(self, obj):
+    def get_lessons_count(self, obj) -> int:
         # len() работает с уже загруженным prefetch-кэшем,
         # без отдельного COUNT-запроса на каждый курс.
         return len(obj.lessons.all())
 
-    def get_is_subscribed(self, obj):
+    def get_is_subscribed(self, obj) -> bool:
         # В списке признак приходит аннотацией из queryset,
         # при создании объекта — отдельным запросом.
         request = self.context.get("request")

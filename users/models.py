@@ -77,6 +77,14 @@ class Payment(models.Model):
         CASH = "cash", "Наличные"
         TRANSFER = "transfer", "Перевод"
 
+    class Status(models.TextChoices):
+        """Статус оплаты через Stripe."""
+
+        PENDING = "pending", "Ожидает оплаты"
+        PAID = "paid", "Оплачен"
+        EXPIRED = "expired", "Истёк"
+        CANCELED = "canceled", "Отменён"
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -109,6 +117,25 @@ class Payment(models.Model):
         max_length=20,
         choices=PaymentMethod.choices,
         verbose_name="Способ оплаты",
+    )
+    # Данные, полученные от Stripe при создании оплаты
+    stripe_product_id = models.CharField(
+        max_length=255, blank=True, verbose_name="ID продукта в Stripe"
+    )
+    stripe_price_id = models.CharField(
+        max_length=255, blank=True, verbose_name="ID цены в Stripe"
+    )
+    stripe_session_id = models.CharField(
+        max_length=255, blank=True, verbose_name="ID сессии в Stripe"
+    )
+    payment_link = models.URLField(
+        blank=True, verbose_name="Ссылка на оплату"
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        verbose_name="Статус оплаты",
     )
 
     class Meta:

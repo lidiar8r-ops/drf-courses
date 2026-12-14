@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     # сторонние приложения
     "rest_framework",
     "django_filters",
+    "drf_spectacular",
     # локальные приложения
     "users",
     "materials",
@@ -70,6 +71,20 @@ REST_FRAMEWORK = {
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.OrderingFilter",
     ),
+    # Схема OpenAPI генерируется drf-spectacular
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+# Документация API (drf-spectacular)
+SPECTACULAR_SETTINGS = {
+    "TITLE": "LMS API",
+    "DESCRIPTION": (
+        "API учебной платформы: пользователи, курсы, уроки, подписки, "
+        "платежи и оплата курсов через Stripe."
+    ),
+    "VERSION": "1.0.0",
+    # Сама схема (/api/schema/) не показывается в списке эндпоинтов
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 # JWT: время жизни токенов
@@ -175,3 +190,15 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
+
+
+# Stripe (тестовый режим)
+# https://dashboard.stripe.com/test/apikeys
+STRIPE_SECRET_KEY = env("STRIPE_SECRET_KEY", default="")
+# Куда Stripe вернёт пользователя после оплаты или отказа
+STRIPE_SUCCESS_URL = env(
+    "STRIPE_SUCCESS_URL", default="http://localhost:8000/api/payments/success/"
+)
+STRIPE_CANCEL_URL = env(
+    "STRIPE_CANCEL_URL", default="http://localhost:8000/api/payments/cancel/"
+)

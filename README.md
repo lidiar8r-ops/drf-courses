@@ -5,13 +5,14 @@
 платежи с фильтрацией и сортировкой, JWT-авторизация и разграничение прав
 доступа (модераторы и владельцы объектов). Ссылки на видео проходят
 валидацию, на курсы можно подписаться, списки отдаются постранично,
-API покрыт тестами.
+API покрыт тестами, документация генерируется автоматически,
+курсы можно оплачивать через Stripe.
 
 **Автор:** Рыбина Лидия  
-**Дата:** 11.12.2026
+**Дата:** 13.12.2026
 
-> **Ветка:** `feature/lms_validators` — валидация ссылок, подписки,
-> пагинация и тесты.
+> **Ветка:** `feature/lms_docs_payments` — документация API (OpenAPI 3)
+> и оплата курсов через Stripe.
 
 ## Стек
 
@@ -20,6 +21,8 @@ API покрыт тестами.
 - Django REST Framework 3.18
 - djangorestframework-simplejwt 5.5 (JWT-аутентификация)
 - django-filter 26.2 (фильтрация и сортировка)
+- drf-spectacular 0.30 (документация API, OpenAPI 3)
+- stripe 17.1 (оплата курсов через Stripe)
 - SQLite (база по умолчанию)
 - Pillow (загрузка картинок)
 - coverage 7.18 (отчёт покрытия тестами, dev)
@@ -29,6 +32,7 @@ API покрыт тестами.
 ```
 config/      — настройки проекта и корневые маршруты
 users/       — кастомная модель User (вход по email), платежи, профиль
+users/services/stripe_service.py — сервисные функции Stripe
 materials/   — модели Course, Lesson и Subscription, права доступа,
                валидаторы ссылок, пагинаторы, контроллеры
 manage.py
@@ -50,6 +54,38 @@ python manage.py runserver
 
 API доступно по адресу `http://127.0.0.1:8000/api/`,
 админка — `http://127.0.0.1:8000/admin/`.
+
+## Документация API
+
+Схема OpenAPI 3 генерируется библиотекой `drf-spectacular` прямо из кода
+(`DEFAULT_SCHEMA_CLASS` в `REST_FRAMEWORK`). Доступны три адреса:
+
+| Адрес | Что отдаёт |
+|---|---|
+| `/api/schema/` | схема OpenAPI 3 (YAML/JSON) |
+| `/api/docs/` | Swagger UI — интерактивная документация |
+| `/api/redoc/` | ReDoc — документация для чтения |
+
+В Swagger UI есть кнопка **Authorize**: вставьте туда access-токен
+(без слова `Bearer`), и запросы можно выполнять прямо со страницы.
+
+Автоматически описываются все эндпоинты: параметры, тела запросов,
+ответы и коды ошибок. Нестандартные контроллеры описаны вручную через
+`@extend_schema`:
+
+- `POST /api/courses/{id}/subscribe/` — переключатель подписки
+  (`SubscriptionResponseSerializer` в `materials/serializers.py`);
+- `POST /api/payments/{id}/pay/` и `GET /api/payments/{id}/status/` —
+  оплата через Stripe, с описанием ошибок `400/403/404/502`.
+
+Проверить схему без запуска сервера:
+
+```bash
+python manage.py spectacular --file schema.yaml
+```
+
+Команда выводит предупреждения о местах, которые не удалось описать
+автоматически — у проекта их нет.
 
 ## Модели
 
@@ -98,9 +134,16 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 | lesson | ForeignKey(Lesson) | nullable; заполнен, если оплачен урок |
 | amount | DecimalField | сумма платежа |
 | payment_method | CharField | способ оплаты: `cash` (наличные) или `transfer` (перевод) |
+| stripe_product_id | CharField | id продукта в Stripe (заполняется действием `pay`) |
+| stripe_price_id | CharField | id цены в Stripe |
+| stripe_session_id | CharField | id сессии оплаты Checkout |
+| payment_link | URLField | ссылка на оплату для пользователя |
+| status | CharField | статус оплаты: `pending`, `paid`, `expired`, `canceled` |
 
 Ограничение `payment_exactly_one_target` на уровне БД гарантирует,
 что у платежа заполнен ровно один из полей `course` / `lesson`.
+Поля Stripe доступны только для чтения через CRUD — их заполняют
+действия `pay` и `status`.
 
 ### Subscription (`materials`)
 
@@ -292,6 +335,101 @@ python manage.py loaddata groups
 
 Дополнительно доступна сортировка по сумме: `?ordering=amount`.
 
+### Оплата через Stripe
+
+| Метод | URL | Действие |
+|---|---|---|
+| POST | `/api/payments/{id}/pay/` | создать продукт, цену и сессию оплаты в Stripe |
+| GET | `/api/payments/{id}/status/` | проверить статус оплаты в Stripe |
+
+Оба действия доступны только владельцу платежа (или суперпользователю).
+`pay` работает только для платежей за курс: `lesson`-платежи получают `400`.
+
+## Оплата курсов через Stripe
+
+Взаимодействие со Stripe собрано в `users/services/stripe_service.py`:
+`create_product`, `create_price`, `create_checkout_session`,
+`retrieve_session`. Ошибки Stripe превращаются в `StripeServiceError`,
+на который API отвечает `502` с текстом ошибки.
+
+### Как получить тестовый ключ
+
+1. Зарегистрироваться на <https://dashboard.stripe.com/register> —
+   подтверждать аккаунт для тестового режима не нужно.
+2. Открыть <https://dashboard.stripe.com/test/apikeys>
+   (раздел **Test mode** должен быть включён).
+3. Скопировать **Secret key** — он начинается с `sk_test_...`.
+4. Вписать его в `.env`:
+
+   ```dotenv
+   STRIPE_SECRET_KEY=sk_test_ваш_ключ
+   ```
+
+Ключ хранится только в `.env` (в репозиторий не попадает);
+`.env.example` содержит пустое значение.
+
+### Как проходит оплата
+
+1. `POST /api/payments/{id}/pay/` создаёт в Stripe продукт (название и
+   описание курса), цену и сессию Checkout.
+2. Сумма переводится в копейки: `150.00` → `15000` — Stripe принимает
+   `unit_amount` в минимальных единицах валюты (`amount_to_stripe()`).
+3. id продукта, цены и сессии, ссылка на оплату и статус `pending`
+   сохраняются в модели платежа.
+4. В ответе приходит платёж целиком — ссылка на оплату в поле
+   `payment_link`:
+
+   ```json
+   {
+     "id": 7,
+     "user": 1,
+     "payment_date": "2026-12-01",
+     "course": 3,
+     "lesson": null,
+     "amount": "150.00",
+     "payment_method": "transfer",
+     "stripe_product_id": "prod_...",
+     "stripe_price_id": "price_...",
+     "stripe_session_id": "cs_test_...",
+     "payment_link": "https://checkout.stripe.com/c/pay/cs_test_...",
+     "status": "pending"
+   }
+   ```
+
+5. Пользователь переходит по `payment_link` и платит тестовой картой,
+   например `4242 4242 4242 4242`, срок — любая будущая дата, CVC —
+   любые три цифры (список карт:
+   <https://docs.stripe.com/testing#cards>).
+6. Повторный `pay` не создаёт дубликаты — возвращает сохранённую ссылку.
+
+Проверка статуса (дополнительное задание) — `GET /api/payments/{id}/status/`
+обращается к Stripe (Session Retrieve) по сохранённому `stripe_session_id`,
+обновляет `status` в модели и отдаёт данные сессии:
+
+```json
+{
+  "payment": {"id": 7, "...": "...", "status": "paid"},
+  "stripe_status": "complete",
+  "payment_status": "paid"
+}
+```
+
+Соответствие статусов: Stripe `complete`/`paid` → `paid`,
+`expired` → `expired`, `open` → `pending`.
+
+Страницы, куда Stripe возвращает пользователя после оплаты и отмены,
+задаются в `.env` (`STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`):
+
+| Адрес | Страница |
+|---|---|
+| `/api/payments/success/` | «Оплата прошла успешно» |
+| `/api/payments/cancel/` | «Оплата отменена» |
+
+Обе страницы открыты без авторизации (`PaymentSuccessPage`,
+`PaymentCancelPage` в `users/views.py`). Тестовая оплата картой
+`4242 4242 4242 4242` проходит полностью: Stripe возвращает на
+success-страницу, а `GET .../status/` показывает `paid`.
+
 ### Пользователи — `ModelViewSet` + `DefaultRouter`
 
 | Метод | URL | Действие |
@@ -423,7 +561,7 @@ curl "http://127.0.0.1:8000/api/payments/?course=3"
 python manage.py test materials users
 ```
 
-56 тестов в `materials/tests.py` и `users/tests.py`. Данные готовятся
+73 теста в `materials/tests.py` и `users/tests.py`. Данные готовятся
 в `setUp`, пользователи аутентифицируются через
 `APIClient.force_authenticate()`. Проверяются:
 
@@ -431,7 +569,11 @@ python manage.py test materials users
 - CRUD уроков и курсов для владельца, чужого пользователя и модератора;
 - подписка на курс: добавление, удаление, `404`, признак `is_subscribed`;
 - пагинация курсов и уроков, параметр `page_size`;
-- регистрация, JWT-токены, профили и платежи (дополнительное задание).
+- регистрация, JWT-токены, профили и платежи (дополнительное задание);
+- оплата через Stripe (Stripe замокан): перевод суммы в копейки,
+  сохранение id продукта/цены/сессии и ссылки, повторный вызов `pay`,
+  ошибки `400/403/502`, проверка статуса и его синхронизация с моделью;
+- страницы возврата Stripe (`success`/`cancel`) открываются без авторизации.
 
 Отчёт покрытия:
 
@@ -440,10 +582,10 @@ coverage run --source=materials,users,config manage.py test materials users
 coverage report -m
 ```
 
-Результат — **96%** (736 инструкций, 31 не покрыта); полный отчёт сохранён
+Результат — **96%** (1026 инструкций, 39 не покрыто); полный отчёт сохранён
 в `coverage-report.txt`. Не покрыты только `asgi.py`/`wsgi.py` (в тестах
 не запускаются), часть `users/models.py` (менеджер суперпользователя)
-и ветки `__str__`.
+и ветки `__str__`. Сервис Stripe — 98%: замоканы только сами вызовы SDK.
 
 ## Фикстуры
 
@@ -473,6 +615,9 @@ cp .env.example .env
 | `SECRET_KEY` | учебный ключ из `settings.py` | подпись сессий и токенов; в production задаётся в `.env` |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | разрешённые хосты, через запятую |
 | `DATABASE_URL` | `sqlite:///db.sqlite3` | строка подключения к базе |
+| `STRIPE_SECRET_KEY` | пусто | тестовый ключ Stripe `sk_test_...`; без него действия `pay`/`status` отвечают `502` |
+| `STRIPE_SUCCESS_URL` | `http://localhost:8000/api/payments/success/` | куда Stripe возвращает после оплаты |
+| `STRIPE_CANCEL_URL` | `http://localhost:8000/api/payments/cancel/` | куда Stripe возвращает после отмены |
 
 В репозиторий не попадают:
 
