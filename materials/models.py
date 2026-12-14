@@ -21,6 +21,11 @@ class Course(models.Model):
         verbose_name="Превью",
     )
     description = models.TextField(blank=True, verbose_name="Описание")
+    # Время последнего обновления курса: используется, чтобы не рассылать
+    # письма подписчикам чаще, чем раз в 4 часа.
+    updated_at = models.DateTimeField(
+        auto_now=True, verbose_name="Обновлён"
+    )
 
     class Meta:
         verbose_name = "Курс"

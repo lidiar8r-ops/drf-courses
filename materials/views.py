@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics, viewsets
 from rest_framework.permissions import IsAuthenticated
@@ -14,6 +17,10 @@ from .serializers import (
     LessonSerializer,
     SubscriptionResponseSerializer,
 )
+from .tasks import send_course_update_email
+
+# Не чаще одного уведомления подписчикам в этот интервал
+COURSE_UPDATE_NOTIFY_INTERVAL = timedelta(hours=4)
 
 
 class CourseViewSet(viewsets.ModelViewSet):
@@ -57,6 +64,12 @@ class CourseViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
+
+    def perform_update(self, serializer):
+        # Сохраняем курс, и только после успешного сохранения ставим задачу
+        # рассылки: вызов происходит строго после обновления.
+        course = serializer.save()
+        send_course_update_email.delay(course.pk)
 
 
 class LessonListCreateAPIView(generics.ListCreateAPIView):
@@ -105,6 +118,27 @@ class LessonRetrieveUpdateDestroyAPIView(
             # Удалять может только владелец-немодератор
             return [(IsAuthenticated & IsOwner & ~IsModerator)()]
         return [(IsAuthenticated & (IsModerator | IsOwner))()]
+
+    def perform_update(self, serializer):
+        """Обновление урока с уведомлением подписчиков курса.
+
+        Доп. задание: письма отправляются, только если сам курс
+        не обновлялся больше четырёх часов — иначе подписчики получали бы
+        письмо на каждое изменение каждого урока.
+        """
+        lesson = serializer.save()
+        course = lesson.course
+        now = timezone.now()
+        # Курс ещё ни разу не обновлялся либо прошло больше 4 часов
+        if (
+            course.updated_at is None
+            or now - course.updated_at > COURSE_UPDATE_NOTIFY_INTERVAL
+        ):
+            send_course_update_email.delay(course.pk)
+            # Фиксируем время рассылки в updated_at курса, чтобы следующие
+            # четыре часа правки уроков не порождали новых писем.
+            Course.objects.filter(pk=course.pk).update(updated_at=now)
+            course.updated_at = now
 
 
 class SubscriptionView(APIView):
