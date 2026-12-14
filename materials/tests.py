@@ -1,17 +1,25 @@
 """Тесты курсов, уроков, подписок и пагинации."""
 
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.contrib.auth.models import Group
+from django.core import mail
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from users.models import User
 
 from .models import Course, Lesson, Subscription
+from .tasks import send_course_update_email
 
 
 # Быстрый хешер только для тестов: ускоряет создание пользователей.
+# CELERY_TASK_ALWAYS_EAGER — задачи выполняются синхронно, без Redis.
 @override_settings(
-    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"]
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    CELERY_TASK_ALWAYS_EAGER=True,
 )
 class MaterialsBaseTestCase(TestCase):
     """Общие тестовые данные: пользователи, модератор, курс, урок."""
@@ -307,3 +315,134 @@ class PaginationTests(MaterialsBaseTestCase):
     def test_lessons_page_size_query_param(self):
         response = self.client.get("/api/lessons/?page_size=4")
         self.assertEqual(len(response.data["results"]), 4)
+
+
+class CourseUpdateNotificationTests(MaterialsBaseTestCase):
+    """Обновление курса ставит Celery-задачу рассылки подписчикам."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = self.client_as(self.owner)
+        self.subscriber = User.objects.create_user(
+            email="subscriber@example.com", password="StrongPass123!"
+        )
+        Subscription.objects.create(
+            user=self.subscriber, course=self.course
+        )
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_update_course_schedules_email(self, delay_mock):
+        response = self.client.patch(
+            f"/api/courses/{self.course.id}/",
+            {"title": "Python с нуля (v2)"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        # Задача поставлена строго после успешного сохранения
+        delay_mock.assert_called_once_with(self.course.id)
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_retrieve_does_not_schedule_email(self, delay_mock):
+        response = self.client.get(f"/api/courses/{self.course.id}/")
+        self.assertEqual(response.status_code, 200)
+        delay_mock.assert_not_called()
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_failed_update_does_not_schedule_email(self, delay_mock):
+        response = self.client.patch(
+            f"/api/courses/{self.course.id}/",
+            {"title": "x" * 201},  # длиннее max_length=200
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        delay_mock.assert_not_called()
+
+
+class LessonUpdateNotificationTests(MaterialsBaseTestCase):
+    """Доп. задание: при обновлении урока письма — не чаще раза в 4 часа."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = self.client_as(self.owner)
+        self.subscriber = User.objects.create_user(
+            email="subscriber@example.com", password="StrongPass123!"
+        )
+        Subscription.objects.create(
+            user=self.subscriber, course=self.course
+        )
+
+    def age_course(self, hours):
+        """Сдвинуть время последнего обновления курса в прошлое."""
+        Course.objects.filter(pk=self.course.pk).update(
+            updated_at=timezone.now() - timedelta(hours=hours)
+        )
+
+    def update_lesson(self, title="Введение (обновлено)"):
+        return self.client.patch(
+            f"/api/lessons/{self.lesson.id}/", {"title": title}, format="json"
+        )
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_update_after_four_hours_schedules_email(self, delay_mock):
+        self.age_course(hours=5)
+        response = self.update_lesson()
+        self.assertEqual(response.status_code, 200, response.data)
+        delay_mock.assert_called_once_with(self.course.id)
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_update_within_four_hours_keeps_silent(self, delay_mock):
+        self.age_course(hours=3)
+        response = self.update_lesson()
+        self.assertEqual(response.status_code, 200, response.data)
+        delay_mock.assert_not_called()
+
+    @patch("materials.views.send_course_update_email.delay")
+    def test_repeated_lesson_updates_send_one_email(self, delay_mock):
+        self.age_course(hours=5)
+        self.assertEqual(self.update_lesson("Урок 1").status_code, 200)
+        self.assertEqual(self.update_lesson("Урок 2").status_code, 200)
+        # После первой рассылки updated_at обновился — второе письмо не ушло
+        delay_mock.assert_called_once_with(self.course.id)
+
+
+class SendCourseUpdateEmailTaskTests(MaterialsBaseTestCase):
+    """Сама задача рассылки: письма подписчикам курса."""
+
+    def make_subscriber(self, email, is_active=True):
+        return User.objects.create_user(
+            email=email, password="StrongPass123!", is_active=is_active
+        )
+
+    def test_email_sent_to_each_subscriber(self):
+        first = self.make_subscriber("first@example.com")
+        second = self.make_subscriber("second@example.com")
+        Subscription.objects.create(user=first, course=self.course)
+        Subscription.objects.create(user=second, course=self.course)
+
+        sent = send_course_update_email(self.course.pk)
+
+        self.assertEqual(sent, 2)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(
+            {message.to[0] for message in mail.outbox},
+            {"first@example.com", "second@example.com"},
+        )
+        self.assertIn(self.course.title, mail.outbox[0].subject)
+
+    def test_no_subscribers_sends_nothing(self):
+        self.assertEqual(send_course_update_email(self.course.pk), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_missing_course_is_skipped(self):
+        self.assertEqual(send_course_update_email(999999), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_inactive_subscriber_is_skipped(self):
+        active = self.make_subscriber("active@example.com")
+        inactive = self.make_subscriber("inactive@example.com", False)
+        Subscription.objects.create(user=active, course=self.course)
+        Subscription.objects.create(user=inactive, course=self.course)
+
+        self.assertEqual(send_course_update_email(self.course.pk), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["active@example.com"])
