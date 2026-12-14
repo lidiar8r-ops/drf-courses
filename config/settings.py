@@ -14,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from celery.schedules import crontab
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -91,6 +92,9 @@ SPECTACULAR_SETTINGS = {
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
+    # Обновлять last_login при получении пары токенов: иначе поле остаётся
+    # пустым, и периодическая задача блокировки не увидит активности.
+    "UPDATE_LAST_LOGIN": True,
 }
 
 AUTH_USER_MODEL = "users.User"
@@ -188,6 +192,42 @@ MEDIA_ROOT = BASE_DIR / "media"
 MAILERS = {
     "default": {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
+    },
+}
+
+# Адрес отправителя писем об обновлении курсов
+DEFAULT_FROM_EMAIL = env(
+    "DEFAULT_FROM_EMAIL", default="noreply@lms.example.com"
+)
+
+
+# Celery: фоновые и периодические задачи
+# https://docs.celeryq.dev/en/stable/django/first-steps-with-django.html
+
+# Брокер сообщений и хранилище результатов — Redis из .env
+CELERY_BROKER_URL = env(
+    "CELERY_BROKER_URL", default="redis://localhost:6379/0"
+)
+CELERY_RESULT_BACKEND = env(
+    "CELERY_RESULT_BACKEND", default="redis://localhost:6379/1"
+)
+
+# Таймзона Celery обязана совпадать с TIME_ZONE приложения,
+# иначе задачи beat будут запускаться не в то время.
+CELERY_TIMEZONE = TIME_ZONE
+
+# Выполнять задачи синхронно, без брокера: удобно для тестов и локальной
+# проверки без Redis (CELERY_TASK_ALWAYS_EAGER=True в .env)
+CELERY_TASK_ALWAYS_EAGER = env.bool(
+    "CELERY_TASK_ALWAYS_EAGER", default=False
+)
+
+# Расписание периодических задач (celery-beat)
+CELERY_BEAT_SCHEDULE = {
+    "block-inactive-users": {
+        "task": "users.tasks.block_inactive_users",
+        # Каждый день в 03:00 по таймзоне приложения
+        "schedule": crontab(minute=0, hour=3),
     },
 }
 

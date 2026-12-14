@@ -6,13 +6,14 @@
 доступа (модераторы и владельцы объектов). Ссылки на видео проходят
 валидацию, на курсы можно подписаться, списки отдаются постранично,
 API покрыт тестами, документация генерируется автоматически,
-курсы можно оплачивать через Stripe.
+курсы можно оплачивать через Stripe, а фоновые задачи выполняет Celery
+(рассылка писем об обновлении курсов и блокировка неактивных пользователей).
 
 **Автор:** Рыбина Лидия  
-**Дата:** 13.12.2026
+**Дата:** 14.12.2026
 
-> **Ветка:** `feature/lms_docs_payments` — документация API (OpenAPI 3)
-> и оплата курсов через Stripe.
+> **Ветка:** `feature/lms_celery` — Celery, рассылка писем подписчикам
+> и периодическая блокировка неактивных пользователей.
 
 ## Стек
 
@@ -23,6 +24,7 @@ API покрыт тестами, документация генерируетс
 - django-filter 26.2 (фильтрация и сортировка)
 - drf-spectacular 0.30 (документация API, OpenAPI 3)
 - stripe 17.1 (оплата курсов через Stripe)
+- celery 5.7 + redis 8.2 (фоновые и периодические задачи)
 - SQLite (база по умолчанию)
 - Pillow (загрузка картинок)
 - coverage 7.18 (отчёт покрытия тестами, dev)
@@ -30,11 +32,13 @@ API покрыт тестами, документация генерируетс
 ## Структура проекта
 
 ```
-config/      — настройки проекта и корневые маршруты
+config/      — настройки проекта, корневые маршруты, celery.py
 users/       — кастомная модель User (вход по email), платежи, профиль
+users/tasks.py — блокировка неактивных пользователей (celery-beat)
 users/services/stripe_service.py — сервисные функции Stripe
 materials/   — модели Course, Lesson и Subscription, права доступа,
                валидаторы ссылок, пагинаторы, контроллеры
+materials/tasks.py — рассылка писем подписчикам об обновлении курса
 manage.py
 requirements.txt
 coverage-report.txt
@@ -54,6 +58,9 @@ python manage.py runserver
 
 API доступно по адресу `http://127.0.0.1:8000/api/`,
 админка — `http://127.0.0.1:8000/admin/`.
+
+Для фоновых задач (необязательно для работы API) нужны Redis, worker
+и планировщик beat — см. раздел «Фоновые задачи (Celery)».
 
 ## Документация API
 
@@ -112,6 +119,7 @@ python manage.py spectacular --file schema.yaml
 | preview | ImageField |
 | description | TextField |
 | owner | ForeignKey(User), назначается автоматически при создании |
+| updated_at | DateTimeField, `auto_now` | время последнего обновления — по нему решается, отправлять ли письма подписчикам |
 
 ### Lesson (`materials`)
 
@@ -450,6 +458,83 @@ success-страницу, а `GET .../status/` показывает `paid`.
 При регистрации проверяются уникальность email (в том числе без учёта
 регистра) и надёжность пароля стандартными валидаторами Django.
 
+## Фоновые задачи (Celery)
+
+Фоновые и периодические задачи выполняет Celery с брокером Redis.
+Адреса брокера и хранилища результатов задаются в `.env`
+(`CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`), настройки Celery —
+в `config/settings.py` с префиксом `CELERY_`, приложение — в
+`config/celery.py`.
+
+Таймзона Celery (`CELERY_TIMEZONE`) равна `TIME_ZONE` приложения — иначе
+beat запускал бы задачи не в то время. Сейчас это `UTC`.
+
+### Запуск
+
+Для фоновых задач нужен Redis — подойдёт установленный сервер или
+Memurai для Windows. Адрес брокера задаётся в `.env`
+(`CELERY_BROKER_URL`), от способа запуска сервера проект не зависит.
+
+Worker (Windows требует `--pool=solo`):
+
+```bash
+celery -A config worker -l info --pool=solo
+```
+
+Планировщик периодических задач:
+
+```bash
+celery -A config beat -l info
+```
+
+Для работы API Redis не нужен: задачи ставятся в очередь только при
+обновлении курса или урока. Чтобы проверить задачи без Redis, задайте
+`CELERY_TASK_ALWAYS_EAGER=True` — они выполнятся синхронно в процессе
+Django.
+
+### Рассылка писем подписчикам
+
+Задача `materials.tasks.send_course_update_email(course_id)` выбирает
+подписки курса и отправляет каждому активному подписчику отдельное письмо
+(`send_mail`, отправитель `DEFAULT_FROM_EMAIL`). Вызывается из контроллеров
+через `.delay()` — строго после успешного сохранения:
+
+- `CourseViewSet.perform_update` — после обновления курса;
+- `LessonRetrieveUpdateDestroyAPIView.perform_update` — после обновления
+  урока, но только если сам курс не обновлялся больше 4 часов
+  (`timezone.now() - course.updated_at > timedelta(hours=4)`).
+  После рассылки `course.updated_at` фиксируется, поэтому серия правок
+  уроков порождает одно письмо, а не письмо на каждое изменение.
+
+Время последнего обновления хранится в `Course.updated_at` (`auto_now`).
+
+### Блокировка неактивных пользователей
+
+Задача `users.tasks.block_inactive_users` (периодическая) блокирует
+пользователей, не заходивших больше месяца:
+
+```python
+time_off = timezone.now() - timedelta(days=30)
+User.objects.filter(is_active=True, last_login__lt=time_off).update(
+    is_active=False
+)
+```
+
+Обновление — одним запросом (батчем), без поштучных `save()`. Расписание —
+в `CELERY_BEAT_SCHEDULE`: каждый день в 03:00 по таймзоне приложения.
+Пользователи, ни разу не входившие (`last_login` = `NULL`), не блокируются.
+
+При входе через JWT поле `last_login` обновляется
+(`SIMPLE_JWT["UPDATE_LAST_LOGIN"] = True`), иначе задача не увидела бы
+активности пользователей.
+
+Проверить задачи вручную:
+
+```bash
+python manage.py shell -c "from materials.tasks import send_course_update_email; send_course_update_email.delay(1)"
+python manage.py shell -c "from users.tasks import block_inactive_users; block_inactive_users.delay()"
+```
+
 ## Пагинация
 
 Списки курсов и уроков отдаются постранично. Пагинаторы лежат
@@ -561,9 +646,10 @@ curl "http://127.0.0.1:8000/api/payments/?course=3"
 python manage.py test materials users
 ```
 
-73 теста в `materials/tests.py` и `users/tests.py`. Данные готовятся
+89 тестов в `materials/tests.py` и `users/tests.py`. Данные готовятся
 в `setUp`, пользователи аутентифицируются через
-`APIClient.force_authenticate()`. Проверяются:
+`APIClient.force_authenticate()`. Задачи Celery в тестах выполняются
+синхронно (`CELERY_TASK_ALWAYS_EAGER`) или замоканы. Проверяются:
 
 - валидатор ссылок: YouTube проходит, сторонние ресурсы — `400`;
 - CRUD уроков и курсов для владельца, чужого пользователя и модератора;
@@ -573,7 +659,14 @@ python manage.py test materials users
 - оплата через Stripe (Stripe замокан): перевод суммы в копейки,
   сохранение id продукта/цены/сессии и ссылки, повторный вызов `pay`,
   ошибки `400/403/502`, проверка статуса и его синхронизация с моделью;
-- страницы возврата Stripe (`success`/`cancel`) открываются без авторизации.
+- страницы возврата Stripe (`success`/`cancel`) открываются без авторизации;
+- рассылка при обновлении курса: задача ставится после успешного
+  сохранения и не ставится при ошибке валидации; письма каждому
+  активному подписчику, неактивные пропускаются;
+- обновление урока: письмо уходит, только если курс не обновлялся больше
+  4 часов; повторные правки в окне 4 часов не дублируют рассылку;
+- блокировка неактивных пользователей: батчевое обновление `is_active`,
+  порог 30 дней, повторный запуск и настройки beat.
 
 Отчёт покрытия:
 
@@ -582,10 +675,11 @@ coverage run --source=materials,users,config manage.py test materials users
 coverage report -m
 ```
 
-Результат — **96%** (1026 инструкций, 39 не покрыто); полный отчёт сохранён
+Результат — **97%** (1216 инструкций, 39 не покрыто); полный отчёт сохранён
 в `coverage-report.txt`. Не покрыты только `asgi.py`/`wsgi.py` (в тестах
 не запускаются), часть `users/models.py` (менеджер суперпользователя)
-и ветки `__str__`. Сервис Stripe — 98%: замоканы только сами вызовы SDK.
+и ветки `__str__`. Задачи Celery — 100%, `materials/views.py` — 96%:
+не покрыты схемные ветки. Сервис Stripe — 98%: замоканы только сами вызовы SDK.
 
 ## Фикстуры
 
@@ -618,6 +712,9 @@ cp .env.example .env
 | `STRIPE_SECRET_KEY` | пусто | тестовый ключ Stripe `sk_test_...`; без него действия `pay`/`status` отвечают `502` |
 | `STRIPE_SUCCESS_URL` | `http://localhost:8000/api/payments/success/` | куда Stripe возвращает после оплаты |
 | `STRIPE_CANCEL_URL` | `http://localhost:8000/api/payments/cancel/` | куда Stripe возвращает после отмены |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | брокер сообщений Celery (Redis, db 0) |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | хранилище результатов задач (Redis, db 1) |
+| `DEFAULT_FROM_EMAIL` | `noreply@lms.example.com` | адрес отправителя писем подписчикам |
 
 В репозиторий не попадают:
 
