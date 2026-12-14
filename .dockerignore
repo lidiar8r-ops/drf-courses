@@ -1,0 +1,27 @@
+# Git и IDE
+.git
+.gitignore
+.idea
+.vscode
+
+# Виртуальное окружение и кэш Python
+.venv
+venv
+__pycache__
+*.py[cod]
+*.egg-info
+
+# Локальные файлы и секреты
+db.sqlite3
+.env
+.env.*
+!.env.example
+
+# Тесты и покрытие
+.coverage
+coverage-report.txt
+htmlcov
+
+# Пользовательские файлы и временные артефакты
+media
+tmp
