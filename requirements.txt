@@ -5,5 +5,11 @@ django-environ==0.14.0
 django-filter==26.2
 pillow==13.0.0
 
+# документация API
+drf-spectacular==0.30.0
+
+# оплата курсов
+stripe==17.1.0
+
 # тесты и отчёт покрытия
 coverage==7.18.0

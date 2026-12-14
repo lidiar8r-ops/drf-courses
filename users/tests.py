@@ -1,5 +1,7 @@
 """Тесты пользователей, JWT-авторизации, профилей и платежей."""
 
+from decimal import Decimal
+
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -258,3 +260,275 @@ class PaymentTests(UsersBaseTestCase):
         response = self.client.get("/api/payments/?ordering=payment_date")
         dates = [item["payment_date"] for item in response.data]
         self.assertEqual(dates, ["2026-11-01", "2026-11-05"])
+
+
+class StripeServiceTests(TestCase):
+    """Сервисные функции Stripe (сам SDK замокан)."""
+
+    def setUp(self):
+        from unittest.mock import patch
+
+        from users.services import stripe_service
+
+        # Тестовый ключ, чтобы сервис не считал Stripe ненастроенным
+        patcher = patch.object(stripe_service.stripe, "api_key", "sk_test_dummy")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_amount_to_stripe(self):
+        from users.services.stripe_service import amount_to_stripe
+
+        self.assertEqual(amount_to_stripe("199.90"), 19990)
+        self.assertEqual(amount_to_stripe("0.01"), 1)
+        self.assertEqual(amount_to_stripe(15000), 1500000)
+        self.assertEqual(amount_to_stripe("0.005"), 1)  # округление до копейки
+
+    def test_create_product_passes_name_and_description(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from users.services import stripe_service
+
+        with patch(
+            "stripe.Product.create",
+            return_value=SimpleNamespace(id="prod_1"),
+        ) as create_mock:
+            product = stripe_service.create_product("Курс", "Описание")
+        self.assertEqual(product.id, "prod_1")
+        create_mock.assert_called_once_with(name="Курс", description="Описание")
+
+    def test_create_price_converts_to_kopecks(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from users.services import stripe_service
+
+        with patch(
+            "stripe.Price.create",
+            return_value=SimpleNamespace(id="price_1"),
+        ) as create_mock:
+            stripe_service.create_price("prod_1", Decimal("150.00"))
+        create_mock.assert_called_once_with(
+            product="prod_1", unit_amount=15000, currency="rub"
+        )
+
+    def test_create_checkout_session_params(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from django.conf import settings
+
+        from users.services import stripe_service
+
+        with patch(
+            "stripe.checkout.Session.create",
+            return_value=SimpleNamespace(id="cs_1", url="https://pay"),
+        ) as create_mock:
+            session = stripe_service.create_checkout_session(
+                price_id="price_1", payment_id=7
+            )
+        self.assertEqual(session.url, "https://pay")
+        create_mock.assert_called_once_with(
+            mode="payment",
+            line_items=[{"price": "price_1", "quantity": 1}],
+            success_url=settings.STRIPE_SUCCESS_URL,
+            cancel_url=settings.STRIPE_CANCEL_URL,
+            client_reference_id="7",
+            metadata={"payment_id": "7"},
+        )
+
+    def test_create_checkout_session_without_payment_id(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from users.services import stripe_service
+
+        with patch(
+            "stripe.checkout.Session.create",
+            return_value=SimpleNamespace(id="cs_1", url="https://pay"),
+        ) as create_mock:
+            stripe_service.create_checkout_session(price_id="price_1")
+        _, kwargs = create_mock.call_args
+        self.assertNotIn("metadata", kwargs)
+        self.assertNotIn("client_reference_id", kwargs)
+
+    def test_stripe_error_becomes_service_error(self):
+        from unittest.mock import patch
+
+        import stripe
+
+        from users.services import stripe_service
+
+        with patch("stripe.Product.create", side_effect=stripe.StripeError("boom")):
+            with self.assertRaises(stripe_service.StripeServiceError) as ctx:
+                stripe_service.create_product("Курс")
+        self.assertIn("boom", str(ctx.exception))
+
+    def test_empty_api_key_raises_service_error(self):
+        from unittest.mock import patch
+
+        from users.services import stripe_service
+
+        with patch.object(stripe_service.stripe, "api_key", None):
+            with self.assertRaises(stripe_service.StripeServiceError):
+                stripe_service.create_product("Курс")
+
+    def test_session_status_mapping(self):
+        from types import SimpleNamespace
+
+        from users.services.stripe_service import (
+            session_status_to_payment_status,
+        )
+
+        paid = SimpleNamespace(status="complete", payment_status="paid")
+        open_ = SimpleNamespace(status="open", payment_status="unpaid")
+        expired = SimpleNamespace(status="expired", payment_status="unpaid")
+        self.assertEqual(session_status_to_payment_status(paid), "paid")
+        self.assertEqual(session_status_to_payment_status(open_), "pending")
+        self.assertEqual(session_status_to_payment_status(expired), "expired")
+
+
+class StripePaymentTests(UsersBaseTestCase):
+    """Оплата через Stripe: действия pay и status (Stripe замокан)."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = self.client_as(self.owner)
+        self.payment = Payment.objects.create(
+            user=self.owner,
+            course=self.course,
+            payment_date="2026-12-01",
+            amount="150.00",
+            payment_method="transfer",
+        )
+        self.url = f"/api/payments/{self.payment.id}/pay/"
+
+    def _session(self, status="open", payment_status="unpaid"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            id="cs_test_session",
+            url="https://checkout.stripe.com/c/pay/cs_test_session",
+            status=status,
+            payment_status=payment_status,
+        )
+
+    def test_pay_creates_product_price_session_and_saves_ids(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with (
+            patch(
+                "users.views.create_product",
+                return_value=SimpleNamespace(id="prod_test"),
+            ) as product_mock,
+            patch(
+                "users.views.create_price",
+                return_value=SimpleNamespace(id="price_test"),
+            ) as price_mock,
+            patch(
+                "users.views.create_checkout_session",
+                return_value=self._session(),
+            ) as session_mock,
+        ):
+            response = self.client.post(self.url)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        # Сумма передаётся в рублях, сервис переведёт её в копейки
+        price_mock.assert_called_once_with(
+            product_id="prod_test", amount=Decimal("150.00")
+        )
+        session_mock.assert_called_once_with(
+            price_id="price_test", payment_id=self.payment.id
+        )
+        product_mock.assert_called_once()
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.stripe_product_id, "prod_test")
+        self.assertEqual(self.payment.stripe_price_id, "price_test")
+        self.assertEqual(self.payment.stripe_session_id, "cs_test_session")
+        self.assertEqual(
+            self.payment.payment_link,
+            "https://checkout.stripe.com/c/pay/cs_test_session",
+        )
+        self.assertEqual(self.payment.status, Payment.Status.PENDING)
+        self.assertEqual(response.data["payment_link"], self.payment.payment_link)
+
+    def test_pay_twice_reuses_saved_link(self):
+        from unittest.mock import patch
+
+        self.payment.payment_link = "https://checkout.stripe.com/existing"
+        self.payment.stripe_session_id = "cs_existing"
+        self.payment.save(update_fields=("payment_link", "stripe_session_id"))
+        with patch("users.views.create_product") as product_mock:
+            response = self.client.post(self.url)
+        product_mock.assert_not_called()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            response.data["payment_link"], "https://checkout.stripe.com/existing"
+        )
+
+    def test_pay_lesson_payment_rejected(self):
+        payment = Payment.objects.create(
+            user=self.owner,
+            lesson=self.lesson,
+            payment_date="2026-12-02",
+            amount="50.00",
+            payment_method="cash",
+        )
+        response = self.client.post(f"/api/payments/{payment.id}/pay/")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
+    def test_pay_foreign_payment_forbidden(self):
+        response = self.client_as(self.other).post(self.url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_pay_stripe_error_returns_502(self):
+        from unittest.mock import patch
+
+        from users.services.stripe_service import StripeServiceError
+
+        with patch(
+            "users.views.create_product",
+            side_effect=StripeServiceError("Invalid API Key"),
+        ):
+            response = self.client.post(self.url)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Invalid API Key", response.data["detail"])
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.payment_link, "")
+
+    def test_status_updates_payment_and_returns_details(self):
+        from unittest.mock import patch
+
+        self.payment.stripe_session_id = "cs_test_session"
+        self.payment.save(update_fields=("stripe_session_id",))
+        with patch(
+            "users.views.retrieve_session",
+            return_value=self._session(status="complete", payment_status="paid"),
+        ):
+            response = self.client.get(f"/api/payments/{self.payment.id}/status/")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["stripe_status"], "complete")
+        self.assertEqual(response.data["payment_status"], "paid")
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, Payment.Status.PAID)
+
+    def test_status_without_session_returns_400(self):
+        response = self.client.get(f"/api/payments/{self.payment.id}/status/")
+        self.assertEqual(response.status_code, 400)
+
+
+class PaymentReturnPagesTests(TestCase):
+    """Страницы возврата Stripe открываются без авторизации."""
+
+    def test_success_page(self):
+        response = APIClient().get("/api/payments/success/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("успешно", response.content.decode())
+
+    def test_cancel_page(self):
+        response = APIClient().get("/api/payments/cancel/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("отменена", response.content.decode())
