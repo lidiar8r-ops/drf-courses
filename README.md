@@ -1,5 +1,6 @@
 # Online Courses API
 
+
 Учебный REST API для онлайн-курсов на Django + Django REST Framework:
 кастомный пользователь с авторизацией по email, курсы и уроки с полным CRUD,
 платежи с фильтрацией и сортировкой, JWT-авторизация и разграничение прав
@@ -61,6 +62,42 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 
 Для фоновых задач (необязательно для работы API) нужны Redis, worker
 и планировщик beat — см. раздел «Фоновые задачи (Celery)».
+
+### Запуск через Docker Compose
+
+Все части проекта — PostgreSQL, Redis, Django, Celery worker и beat —
+поднимаются одной командой:
+
+```bash
+cp .env.example .env       # заполнить STRIPE_SECRET_KEY
+docker compose up -d --build
+```
+
+API доступно по адресу `http://127.0.0.1:8000/api/`,
+документация — `http://127.0.0.1:8000/api/docs/`,
+админка — `http://127.0.0.1:8000/admin/`.
+
+Полезные команды:
+
+```bash
+docker compose ps                # статус контейнеров
+docker compose logs -f web       # логи Django
+docker compose exec web bash     # shell внутри контейнера
+docker compose down              # остановить контейнеры
+docker compose down -v           # остановить и удалить тома (данные БД)
+```
+
+Как устроен `docker-compose.yml`:
+
+- `db` — PostgreSQL 16, том `postgres_data`; наружу не публикуется (`expose`),
+  доступен только внутри compose-сети по имени сервиса;
+- `redis` — Redis 7 с сохранением данных в том `redis_data` (`appendonly`);
+- `web` — Django (`migrate` + `runserver`), единственный сервис с `ports`;
+- `celery_worker` и `celery_beat` — обработка и расписание фоновых задач;
+- `media_data` — загруженные пользователями файлы (`media/`).
+
+Данные в томах переживают перезапуск и пересоздание контейнеров.
+Все настройки читаются из `.env` (`env_file` у каждого сервиса).
 
 ## Документация API
 
@@ -724,3 +761,6 @@ cp .env.example .env
 - `db.sqlite3`, `media/`, `staticfiles/` — база, загруженные и собранные файлы.
 
 Зависимости проекта перечислены в `requirements.txt`.
+
+
+Автор: Lidia Rybina (https://github.com/lidiar8r-ops)

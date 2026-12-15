@@ -5,6 +5,9 @@ django-environ==0.14.0
 django-filter==26.2
 pillow==13.0.0
 
+# драйвер PostgreSQL для контейнерной БД
+psycopg[binary]==3.3.10
+
 # документация API
 drf-spectacular==0.30.0
 
