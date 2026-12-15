@@ -1,5 +1,6 @@
 # Online Courses API
 
+
 Учебный REST API для онлайн-курсов на Django + Django REST Framework:
 кастомный пользователь с авторизацией по email, курсы и уроки с полным CRUD,
 платежи с фильтрацией и сортировкой, JWT-авторизация и разграничение прав
@@ -760,3 +761,6 @@ cp .env.example .env
 - `db.sqlite3`, `media/`, `staticfiles/` — база, загруженные и собранные файлы.
 
 Зависимости проекта перечислены в `requirements.txt`.
+
+
+Автор: Lidia Rybina (https://github.com/lidiar8r-ops)
