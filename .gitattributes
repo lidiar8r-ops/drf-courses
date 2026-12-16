@@ -1,0 +1,5 @@
+# Скрипты и Dockerfile должны остаться с LF: CRLF в entrypoint.sh
+# ломает запуск контейнера (bash: $'\r': command not found).
+*.sh          text eol=lf
+Dockerfile    text eol=lf
+*.conf        text eol=lf

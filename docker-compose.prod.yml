@@ -1,0 +1,111 @@
+# Production-конфигурация LMS API.
+# Запуск на сервере:
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# Наружу опубликован только nginx (порт 80). PostgreSQL, Redis,
+# Django (Gunicorn) и Celery доступны только внутри compose-сети.
+# Образ приложения собирает GitHub Actions и публикует в GHCR;
+# на сервере он скачивается командой `docker compose ... pull`.
+# Для локальной проверки сборки: `docker compose -f docker-compose.prod.yml
+# up -d --build`.
+
+name: lms
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    expose:
+      - "6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    # Локально — build: ., на сервере — готовый образ из GHCR
+    build: .
+    image: ${IMAGE_NAME:-drf-courses:latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "8000"
+    volumes:
+      - static_data:/code/staticfiles
+      - media_data:/code/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_worker:
+    image: ${IMAGE_NAME:-drf-courses:latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: celery -A config worker --loglevel=info
+    volumes:
+      - media_data:/code/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+  celery_beat:
+    image: ${IMAGE_NAME:-drf-courses:latest}
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: celery -A config beat --loglevel=info
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      # Единственный опубликованный порт приложения.
+      # При подключении HTTPS добавьте "443:443" и сертификаты.
+      - "80:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - static_data:/code/staticfiles:ro
+      - media_data:/code/media:ro
+    depends_on:
+      - web
+
+volumes:
+  postgres_data:
+  redis_data:
+  static_data:
+  media_data:
