@@ -23,7 +23,7 @@ media/
 # Переменные окружения
 .env
 .env.*
-!.env.example
+!.env.template
 
 # Секреты и ключи
 *.pem

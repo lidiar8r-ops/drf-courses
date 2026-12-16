@@ -69,7 +69,7 @@ API доступно по адресу `http://127.0.0.1:8000/api/`,
 поднимаются одной командой:
 
 ```bash
-cp .env.example .env       # заполнить STRIPE_SECRET_KEY
+cp .env.template .env       # заполнить STRIPE_SECRET_KEY
 docker compose up -d --build
 ```
 
@@ -98,6 +98,50 @@ docker compose down -v           # остановить и удалить том
 
 Данные в томах переживают перезапуск и пересоздание контейнеров.
 Все настройки читаются из `.env` (`env_file` у каждого сервиса).
+
+Этот файл — для локальной разработки (`runserver`). На сервере используется
+`docker-compose.prod.yml` — см. «Production: Docker + Nginx + Gunicorn».
+
+### Production: Docker + Nginx + Gunicorn
+
+Production-стек описан в `docker-compose.prod.yml`:
+
+- `web` запускается не через `runserver`, а под **Gunicorn**
+  (`gunicorn config.wsgi:application`) — см. `Dockerfile`;
+- **nginx** — единственный сервис с опубликованным портом (80), проксирует
+  запросы к `web:8000` и раздаёт `/static/` и `/media/` напрямую из томов
+  (`nginx/default.conf`);
+- PostgreSQL, Redis и Celery наружу не публикуются (`expose`);
+- у всех сервисов `restart: unless-stopped` — авто-перезапуск после падения
+  и после перезагрузки сервера;
+- при старте контейнера `web` `entrypoint.sh` применяет миграции и собирает
+  статику (`collectstatic`); Celery-контейнеры используют тот же образ,
+  но базу не трогают.
+
+Запуск локально для проверки:
+
+```bash
+cp .env.template .env
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+Полная инструкция по серверу (SSH-ключи, файрвол, GitHub Secrets, первый
+деплой) — в [docs/DEPLOY.md](docs/DEPLOY.md).
+
+### CI/CD (GitHub Actions)
+
+Workflow `.github/workflows/deploy.yml` при каждом push и pull request:
+
+1. **тесты** — `python manage.py test materials users`;
+2. **линт** — `flake8` (конфиг `.flake8`);
+3. **сборка** — Docker-образ публикуется в GitHub Container Registry
+   (только push в `develop`);
+4. **деплой** — по SSH: обновление кода в `/opt/drf-courses`, генерация
+   `.env` из GitHub Secrets, `docker compose pull/up` и проверка ответа
+   приложения.
+
+Падение тестов или линта останавливает конвейер: деплой выполняется только
+после зелёной сборки. Ветки `main` проходят тесты и линт, но не деплоятся.
 
 ## Документация API
 
@@ -411,7 +455,7 @@ python manage.py loaddata groups
    ```
 
 Ключ хранится только в `.env` (в репозиторий не попадает);
-`.env.example` содержит пустое значение.
+`.env.template` содержит пустое значение.
 
 ### Как проходит оплата
 
@@ -718,6 +762,9 @@ coverage report -m
 и ветки `__str__`. Задачи Celery — 100%, `materials/views.py` — 96%:
 не покрыты схемные ветки. Сервис Stripe — 98%: замоканы только сами вызовы SDK.
 
+Те же тесты и линтер (`flake8`) запускаются в CI при каждом push и pull
+request — см. «CI/CD (GitHub Actions)».
+
 ## Фикстуры
 
 ```bash
@@ -734,10 +781,10 @@ python manage.py loaddata payments   # демонстрационные плат
 ## Переменные окружения и секреты
 
 Настройки читаются из `.env` через `django-environ`. Файл-образец
-с безопасными значениями — `.env.example`:
+с безопасными значениями — `.env.template`:
 
 ```bash
-cp .env.example .env
+cp .env.template .env
 ```
 
 | Переменная | По умолчанию | Назначение |
@@ -752,10 +799,12 @@ cp .env.example .env
 | `CELERY_BROKER_URL` | `redis://localhost:6379/0` | брокер сообщений Celery (Redis, db 0) |
 | `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | хранилище результатов задач (Redis, db 1) |
 | `DEFAULT_FROM_EMAIL` | `noreply@lms.example.com` | адрес отправителя писем подписчикам |
+| `CSRF_TRUSTED_ORIGINS` | пусто | доверенные origins для HTTPS (например, `https://lms.example.com`) |
+| `IMAGE_NAME` | `ghcr.io/lidiar8r-ops/drf-courses:latest` | образ приложения для `docker-compose.prod.yml` |
 
 В репозиторий не попадают:
 
-- `.env` и `.env.*` — переменные окружения (кроме `.env.example`);
+- `.env` и `.env.*` — переменные окружения (кроме `.env.template`);
 - `*.pem`, `*.key`, `*.crt`, `*.p12`, `*.pfx`, `secrets.*`, `credentials.*` — ключи и сертификаты;
 - `local_settings.py`, `*_local.py` — локальные настройки Django;
 - `db.sqlite3`, `media/`, `staticfiles/` — база, загруженные и собранные файлы.
