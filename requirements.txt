@@ -22,3 +22,6 @@ packaging==26.4
 
 # тесты и отчёт покрытия
 coverage==7.18.0
+
+# production-сервер WSGI
+gunicorn==27.0.1

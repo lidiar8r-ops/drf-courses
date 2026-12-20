@@ -15,7 +15,7 @@ __pycache__
 db.sqlite3
 .env
 .env.*
-!.env.example
+!.env.template
 
 # Тесты и покрытие
 .coverage
@@ -25,3 +25,10 @@ htmlcov
 # Пользовательские файлы и временные артефакты
 media
 tmp
+
+# Инфраструктура: нужна на сервере, но не внутри образа
+docker-compose*.yml
+nginx
+docs
+.github
+

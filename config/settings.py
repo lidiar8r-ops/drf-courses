@@ -181,9 +181,21 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 
+# Куда collectstatic складывает файлы: этот каталог раздаёт nginx
+# (том static_data в docker-compose.prod.yml).
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
 # Файлы, загруженные пользователями (превью, аватарки)
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# Nginx передаёт исходный протокол в X-Forwarded-Proto:
+# нужно Django, чтобы отличать HTTPS-запросы за reverse proxy.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Домены для CSRF-проверок при работе через HTTPS (например,
+# https://lms.example.com). Пусто — проверка по Host из ALLOWED_HOSTS.
+CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 
 
 # Email
