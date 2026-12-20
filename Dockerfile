@@ -17,6 +17,11 @@ RUN chmod +x entrypoint.sh
 
 COPY . .
 
+# Повторно: COPY . . перезаписывает entrypoint.sh из контекста
+# (в git у него права 644), и без этого контейнер падает
+# с "exec: ./entrypoint.sh: permission denied" на Linux.
+RUN chmod +x entrypoint.sh
+
 # Непривилегированный пользователь: приложение не работает от root
 RUN adduser --disabled-password --gecos "" appuser \
     && mkdir -p /code/staticfiles /code/media \
