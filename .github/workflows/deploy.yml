@@ -167,9 +167,11 @@ jobs:
           docker compose -f docker-compose.prod.yml up -d --remove-orphans
           docker image prune -f
 
-          # Проверка доступности: nginx → Gunicorn → Django
+          # Проверка доступности: nginx → Gunicorn → Django.
+          # Host подставляется вручную: запрос идёт на 127.0.0.1,
+          # а Django проверяет имя хоста по ALLOWED_HOSTS.
           for i in $(seq 1 10); do
-            if curl -fsS http://127.0.0.1/api/schema/ >/dev/null; then
+            if curl -fsS -H "Host: ${{ secrets.SERVER_HOST }}" http://127.0.0.1/api/schema/ >/dev/null; then
               echo "Приложение отвечает"
               exit 0
             fi
